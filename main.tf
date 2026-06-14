@@ -1,0 +1,69 @@
+#filter to take public subnets from the map of subnets 
+
+locals {
+  public_subnets = {
+    for key, config in var.subnet_config : key => config if config.public
+  }
+}
+
+data "aws_availability_zones" "this" {
+  state = "available"
+}
+
+data "aws_region" "this" {
+}
+
+resource "aws_vpc" "this" {
+  cidr_block = var.vpc_config.cidr_block
+
+  tags = {
+    Name = var.vpc_config.vpc_name
+  }
+}
+
+resource "aws_subnet" "this" {
+  for_each          = var.subnet_config
+  vpc_id            = aws_vpc.this.id
+  availability_zone = each.value.az
+  cidr_block        = each.value.cidr_block
+
+  tags = {
+    Name = each.key
+  }
+
+  lifecycle {
+    precondition {
+      condition     = contains(data.aws_availability_zones.this.names, each.value.az)
+      error_message = <<-EOT
+      the given az ${each.value.az} is not exist in the ${data.aws_region.this.name} region. please enter correct az
+      the supported azs are [${join(", ", data.aws_availability_zones.this.names)}]
+      EOT 
+    }
+  }
+}
+
+#igw
+resource "aws_internet_gateway" "this" {
+  count  = length(local.public_subnets) > 0 ? 1 : 0
+  vpc_id = aws_vpc.this.id
+}
+
+#route table + route 
+
+resource "aws_route_table" "this" {
+  count  = length(local.public_subnets) > 0 ? 1 : 0
+  vpc_id = aws_vpc.this.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.this[0].id
+  }
+}
+
+#rtb association 
+
+resource "aws_route_table_association" "this" {
+  for_each       = local.public_subnets
+  subnet_id      = aws_subnet.this[each.key].id
+  route_table_id = aws_route_table.this[0].id
+}
